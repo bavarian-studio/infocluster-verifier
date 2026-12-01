@@ -1,0 +1,8 @@
+Audit chain verifier
+Copyright 2026 Bavarian Studio
+
+This product includes software developed at Bavarian Studio, licensed under the
+Apache License, Version 2.0 (see LICENSE). It contains no third-party code at
+runtime: the verifier uses only the Node.js and Python standard libraries. The
+development tools named in package.json (TypeScript and the Node.js type
+definitions) are not distributed with it.

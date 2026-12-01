@@ -1,0 +1,20 @@
+{
+  "name": "infocluster-audit",
+  "version": "1.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "The audit chain: the frozen canonical form, the writer, and the open-core verifier. No dependencies, deliberately — a customer auditing their own record should not have to trust a tree of them.",
+  "scripts": {
+    "verify": "node src/cli.ts",
+    "vectors": "node src/vectors.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "7.0.2"
+  }
+}
