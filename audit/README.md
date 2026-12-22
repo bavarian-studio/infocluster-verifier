@@ -174,3 +174,18 @@ outside a fixed list of files, any import of code that is not in this directory,
 any reference into the product repository. Changes are made in the product
 repository and carried over as one commit per sync (`Sync from infocluster <commit>`);
 nothing flows back, and a change made only here would be overwritten by the next sync.
+
+## From npm
+
+A tagged release goes to npm as `infocluster-verifier`, with the same arguments, output and exit codes:
+
+```
+npx --yes infocluster-verifier export.jsonl --head <hex64>
+```
+
+The sources above run as they are. The npm package carries compiled JavaScript because Node does not strip types from files
+under `node_modules`. That JavaScript is committed nowhere: the release workflow builds it from these sources at the tag with the
+pinned compiler, compares the packed command with `node audit/src/cli.ts`, and stages that same tarball with provenance.
+
+The package's trusted publisher on npm must be set to stage only. With that setting a version staged by this workflow becomes
+public only when a person approves it with a second factor. The approval depends on the setting: the workflow cannot enforce it.
