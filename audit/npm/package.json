@@ -1,0 +1,24 @@
+{
+  "name": "infocluster-verifier",
+  "version": "1.0.0",
+  "description": "Checks that an infocluster audit chain export has not been altered since it was written. No dependencies, no network access.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "infocluster-verifier": "dist/cli.js"
+  },
+  "files": [
+    "dist/cli.js",
+    "dist/verify.js",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bavarian-studio/infocluster-verifier.git",
+    "directory": "audit/npm"
+  },
+  "homepage": "https://github.com/bavarian-studio/infocluster-verifier/blob/main/audit/README.md"
+}

@@ -28,3 +28,63 @@ jobs:
         run: node --experimental-strip-types audit/src/crosscheck.mjs
       - name: The independent Python replay matches the committed fixtures
         run: python3 audit/vectors/v2-independent.py
+      # The npm package is built here and never committed: the build is the proof. The two steps are separate so that the
+      # private self-test can run the matrix against an older tarball and see it refused.
+      - name: Build and pack the verifier package
+        working-directory: audit
+        run: |
+          set -euo pipefail
+          npx tsc -p tsconfig.npm.json
+          cp LICENSE NOTICE npm/
+          packed=$(npm pack ./npm --pack-destination "$RUNNER_TEMP" --json)
+          echo "$packed" | node -e 'const files = JSON.parse(require("node:fs").readFileSync(0, "utf8"))[0].files.map((f) => f.path).sort().join(" "); const pinned = "LICENSE NOTICE README.md dist/cli.js dist/verify.js package.json"; if (files !== pinned) { console.error("packed files differ from the pinned six: " + files); process.exit(1); }'
+          echo "$RUNNER_TEMP/$(echo "$packed" | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8"))[0].filename')" > "$RUNNER_TEMP/verifier-tgz.path"
+      - name: The packed command matches the sources on the frozen chain
+        working-directory: audit
+        run: |
+          set -euo pipefail
+          tgz=$(cat "$RUNNER_TEMP/verifier-tgz.path")
+          work=$(mktemp -d "$RUNNER_TEMP/matrix.XXXXXX")
+          mkdir "$work/home" "$work/clean" "$work/project"
+          export HOME="$work/home" npm_config_cache="$work/cache" npm_config_update_notifier=false
+          (cd "$work/project" && npm init -y >/dev/null && npm install --offline --no-audit --no-fund "$tgz" >/dev/null)
+          node -e 'const c = JSON.parse(require("node:fs").readFileSync("vectors/vectors-v2.json", "utf8")).chains[0]; require("node:fs").writeFileSync(process.argv[1], c.records.map((r) => JSON.stringify(r)).join("\n") + "\n"); console.log(c.expectedHead)' "$work/chain.jsonl" > "$work/head"
+          head_hex=$(cat "$work/head")
+          chain="$work/chain.jsonl"
+          sed '0,/"actor_kind":"human"/s//"actor_kind":"system"/' "$chain" > "$work/altered.jsonl"
+          cmp -s "$chain" "$work/altered.jsonl" && { echo "fixture: the altered record did not change"; exit 1; }
+          head -n 2 "$chain" > "$work/dropped.jsonl"
+          { cat "$chain"; echo "not json"; } > "$work/nonjson.jsonl"
+          wrong_head=$(printf '%064d' 0)
+          status=0
+          matrix_case() {
+            local name=$1 want=$2 input=$3
+            shift 3
+            set +e
+            node src/cli.ts "$@" <"$input" >"$work/src.out" 2>"$work/src.err"; src_rc=$?
+            (cd "$work/clean" && npx --yes --offline --package "$tgz" infocluster-verifier "$@") <"$input" >"$work/npx.out" 2>"$work/npx.err"; npx_rc=$?
+            (cd "$work/project" && ./node_modules/.bin/infocluster-verifier "$@") <"$input" >"$work/bin.out" 2>"$work/bin.err"; bin_rc=$?
+            set -e
+            if [ "$src_rc" != "$want" ] || [ "$npx_rc" != "$want" ] || [ "$bin_rc" != "$want" ] || ! cmp -s "$work/src.out" "$work/npx.out" || ! cmp -s "$work/src.out" "$work/bin.out" || ! cmp -s "$work/src.err" "$work/bin.err"; then
+              echo "MATRIX FAIL $name: exit source=$src_rc npx=$npx_rc bin=$bin_rc want=$want"
+              diff "$work/src.out" "$work/npx.out" || true
+              diff "$work/src.out" "$work/bin.out" || true
+              diff "$work/src.err" "$work/bin.err" || true
+              status=1
+            fi
+          }
+          matrix_case 'pass with --head' 0 /dev/null "$chain" --head "$head_hex"
+          matrix_case 'pass without head' 0 /dev/null "$chain"
+          matrix_case 'json' 0 /dev/null "$chain" --json --head "$head_hex"
+          matrix_case 'stdin' 0 "$chain" - --head "$head_hex"
+          matrix_case 'help' 0 /dev/null --help
+          matrix_case 'wrong head' 1 /dev/null "$chain" --head "$wrong_head"
+          matrix_case 'one field altered' 1 /dev/null "$work/altered.jsonl" --head "$head_hex"
+          matrix_case 'last record dropped' 1 /dev/null "$work/dropped.jsonl" --head "$head_hex"
+          matrix_case 'not JSON' 1 /dev/null "$work/nonjson.jsonl"
+          matrix_case 'malformed head' 2 /dev/null "$chain" --head xyz
+          matrix_case 'missing file' 2 /dev/null "$work/absent.jsonl"
+          matrix_case 'no arguments' 2 /dev/null
+          matrix_case 'unknown option' 2 /dev/null "$chain" --bogus
+          if [ "$status" != 0 ]; then exit 1; fi
+          echo "MATRIX PASS 13 cases"

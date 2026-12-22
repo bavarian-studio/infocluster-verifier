@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "rootDir": "src",
+    "outDir": "npm/dist",
+    "rewriteRelativeImportExtensions": true,
+    "removeComments": false,
+    "newLine": "lf",
+    "sourceMap": false,
+    "declaration": false
+  },
+  "files": ["src/cli.ts"],
+  "include": []
+}

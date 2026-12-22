@@ -1,2 +1,6 @@
 # Installed by `npm ci`. The lockfile is the committed artifact.
 node_modules/
+# Built and copied by the npm package's CI steps. Never committed: the build is the proof.
+npm/dist/
+npm/LICENSE
+npm/NOTICE

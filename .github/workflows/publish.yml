@@ -1,0 +1,118 @@
+# Release of the verifier package from the public repository. This file lives under audit/ in the source repository, where GitHub
+# does not read it, and is mirrored to .github/workflows/publish.yml at the root of the public repository by the publish script of
+# the source repository. A `v*` tag builds, packs and tests the npm package and STAGES it, with provenance. npm knows this
+# repository and this file name as a trusted publisher, so no token is stored here.
+# The trusted publisher on npm must be set to STAGE ONLY. With that setting a staged version becomes public only when a person
+# approves it with a second factor. The approval depends on the setting, and nothing in this file can enforce it.
+name: publish
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  stage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: The tag is a release of main
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "REFUSED: the tagged commit is not on main"; exit 1; }
+          version=$(node -p 'require("./audit/npm/package.json").version')
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "REFUSED: tag $GITHUB_REF_NAME is not v$version"; exit 1; }
+          echo "tag $GITHUB_REF_NAME is version $version, and its commit $GITHUB_SHA is on main"
+      - name: Install the pinned development tools
+        working-directory: audit
+        run: npm ci --ignore-scripts
+      - name: The sources typecheck
+        working-directory: audit
+        run: npx tsc --noEmit
+      - name: The two implementations agree on every vector
+        run: node --experimental-strip-types audit/src/crosscheck.mjs
+      - name: The independent Python replay matches the committed fixtures
+        run: python3 audit/vectors/v2-independent.py
+      # The next two steps are line for line those of the CI workflow of this repository.
+      - name: Build and pack the verifier package
+        working-directory: audit
+        run: |
+          set -euo pipefail
+          npx tsc -p tsconfig.npm.json
+          cp LICENSE NOTICE npm/
+          packed=$(npm pack ./npm --pack-destination "$RUNNER_TEMP" --json)
+          echo "$packed" | node -e 'const files = JSON.parse(require("node:fs").readFileSync(0, "utf8"))[0].files.map((f) => f.path).sort().join(" "); const pinned = "LICENSE NOTICE README.md dist/cli.js dist/verify.js package.json"; if (files !== pinned) { console.error("packed files differ from the pinned six: " + files); process.exit(1); }'
+          echo "$RUNNER_TEMP/$(echo "$packed" | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8"))[0].filename')" > "$RUNNER_TEMP/verifier-tgz.path"
+      - name: The packed command matches the sources on the frozen chain
+        working-directory: audit
+        run: |
+          set -euo pipefail
+          tgz=$(cat "$RUNNER_TEMP/verifier-tgz.path")
+          work=$(mktemp -d "$RUNNER_TEMP/matrix.XXXXXX")
+          mkdir "$work/home" "$work/clean" "$work/project"
+          export HOME="$work/home" npm_config_cache="$work/cache" npm_config_update_notifier=false
+          (cd "$work/project" && npm init -y >/dev/null && npm install --offline --no-audit --no-fund "$tgz" >/dev/null)
+          node -e 'const c = JSON.parse(require("node:fs").readFileSync("vectors/vectors-v2.json", "utf8")).chains[0]; require("node:fs").writeFileSync(process.argv[1], c.records.map((r) => JSON.stringify(r)).join("\n") + "\n"); console.log(c.expectedHead)' "$work/chain.jsonl" > "$work/head"
+          head_hex=$(cat "$work/head")
+          chain="$work/chain.jsonl"
+          sed '0,/"actor_kind":"human"/s//"actor_kind":"system"/' "$chain" > "$work/altered.jsonl"
+          cmp -s "$chain" "$work/altered.jsonl" && { echo "fixture: the altered record did not change"; exit 1; }
+          head -n 2 "$chain" > "$work/dropped.jsonl"
+          { cat "$chain"; echo "not json"; } > "$work/nonjson.jsonl"
+          wrong_head=$(printf '%064d' 0)
+          status=0
+          matrix_case() {
+            local name=$1 want=$2 input=$3
+            shift 3
+            set +e
+            node src/cli.ts "$@" <"$input" >"$work/src.out" 2>"$work/src.err"; src_rc=$?
+            (cd "$work/clean" && npx --yes --offline --package "$tgz" infocluster-verifier "$@") <"$input" >"$work/npx.out" 2>"$work/npx.err"; npx_rc=$?
+            (cd "$work/project" && ./node_modules/.bin/infocluster-verifier "$@") <"$input" >"$work/bin.out" 2>"$work/bin.err"; bin_rc=$?
+            set -e
+            if [ "$src_rc" != "$want" ] || [ "$npx_rc" != "$want" ] || [ "$bin_rc" != "$want" ] || ! cmp -s "$work/src.out" "$work/npx.out" || ! cmp -s "$work/src.out" "$work/bin.out" || ! cmp -s "$work/src.err" "$work/bin.err"; then
+              echo "MATRIX FAIL $name: exit source=$src_rc npx=$npx_rc bin=$bin_rc want=$want"
+              diff "$work/src.out" "$work/npx.out" || true
+              diff "$work/src.out" "$work/bin.out" || true
+              diff "$work/src.err" "$work/bin.err" || true
+              status=1
+            fi
+          }
+          matrix_case 'pass with --head' 0 /dev/null "$chain" --head "$head_hex"
+          matrix_case 'pass without head' 0 /dev/null "$chain"
+          matrix_case 'json' 0 /dev/null "$chain" --json --head "$head_hex"
+          matrix_case 'stdin' 0 "$chain" - --head "$head_hex"
+          matrix_case 'help' 0 /dev/null --help
+          matrix_case 'wrong head' 1 /dev/null "$chain" --head "$wrong_head"
+          matrix_case 'one field altered' 1 /dev/null "$work/altered.jsonl" --head "$head_hex"
+          matrix_case 'last record dropped' 1 /dev/null "$work/dropped.jsonl" --head "$head_hex"
+          matrix_case 'not JSON' 1 /dev/null "$work/nonjson.jsonl"
+          matrix_case 'malformed head' 2 /dev/null "$chain" --head xyz
+          matrix_case 'missing file' 2 /dev/null "$work/absent.jsonl"
+          matrix_case 'no arguments' 2 /dev/null
+          matrix_case 'unknown option' 2 /dev/null "$chain" --bogus
+          if [ "$status" != 0 ]; then exit 1; fi
+          echo "MATRIX PASS 13 cases"
+      # The tarball tested above is the tarball staged here. Whoever approves the staged version compares it with what this step
+      # prints: the stage id, the tarball shasum and the digest of every file in it.
+      - name: Stage the tested tarball on npm without publishing it
+        run: |
+          set -euo pipefail
+          npm install --global --no-audit --no-fund npm@11.21.3
+          hash -r
+          [ "$(npm --version)" = 11.21.3 ] || { echo "the pinned npm is not the one on the path"; exit 1; }
+          tgz=$(cat "$RUNNER_TEMP/verifier-tgz.path")
+          echo "tarball shasum (sha1): $(sha1sum "$tgz" | cut -d ' ' -f 1)"
+          mkdir "$RUNNER_TEMP/unpacked"
+          tar -xzf "$tgz" -C "$RUNNER_TEMP/unpacked"
+          (cd "$RUNNER_TEMP/unpacked/package" && find . -type f | LC_ALL=C sort | xargs sha256sum)
+          npm stage publish "$tgz" --access public --provenance | tee "$RUNNER_TEMP/stage.out"
+          grep -qE '^\+ infocluster-verifier@[0-9.]+ \(staged with id [A-Za-z0-9._-]+\)$' "$RUNNER_TEMP/stage.out" || { echo "no stage id in the output"; exit 1; }
