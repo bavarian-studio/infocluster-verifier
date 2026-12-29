@@ -1,5 +1,7 @@
 # The audit chain verifier
 
+Verifier for the audit chain of Northmeadow, https://northmeadow.ai
+
 An exported audit segment is a claim we make about our own database. This tool
 is how you check it without taking our word for anything: it recomputes every
 hash from the records themselves and tells you whether they still add up.
